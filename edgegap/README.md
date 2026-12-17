@@ -30,37 +30,61 @@ On Edgegap the server stops its own deployment, which stops billing, when:
 
 The version's max duration is the backstop.
 
-## 1. Build and push the server image
+## Set up with the API
 
-Edgegap pulls a `linux/amd64` image from a registry. Your Edgegap project's registry details are on the **Container Registry** page of the [dashboard](https://app.edgegap.com).
+One script does the whole Edgegap side from the command line, with no dashboard step. It needs Node 20+, Docker and your API token (dashboard: User Settings → Tokens; the value starts with `token `).
 
 ```bash
-cd server
-docker build --platform linux/amd64 -t registry.edgegap.com/<project>/realtime-tanks:v1 .
-docker login registry.edgegap.com
-docker push registry.edgegap.com/<project>/realtime-tanks:v1
+export EDGEGAP_API_TOKEN="token <your API token>"
+docker build --platform linux/amd64 -t realtime-tanks:local server
+node scripts/edgegap-setup.mjs --image realtime-tanks:local
 ```
+
+PowerShell: `$env:EDGEGAP_API_TOKEN = "token <your API token>"`, then the same two commands.
+
+[`scripts/edgegap-setup.mjs`](../scripts/edgegap-setup.mjs) is idempotent and does, in order:
+
+1. Creates your project's container registry (`POST /v3/container-registry`).
+2. Issues a short-lived registry credential, runs `docker login --password-stdin`, pushes the image as `realtime-tanks:<UTC YYYYMMDD-HHMM>`, and deletes the credential.
+3. Creates the application `realtime-tanks` and a version named after the tag: 0.25 vCPU, 512 MB, port `2567`, protocol **WS**, name `gameport`, **TLS Upgrade on** (`/v1/app`, `/v1/app/{app}/version`).
+4. Creates the matchmaker from [`matchmaker-config.json`](matchmaker-config.json) (free tier, service 3.3.3), starts it, and prints its URL and token from `/access`. They are printed only, never written to a file.
+
+Options: `--only registry` (skip the matchmaker, for direct mode only), `--name` / `--app` / `--tag`, `--origins https://you.github.io` (extra CORS origins), `--delete` (stop and delete the matchmaker). Free-tier matchmakers run for 3 hours; run the script again to start it again.
+
+The same steps with `curl` (`H="Authorization: $EDGEGAP_API_TOKEN"`):
+
+```bash
+# registry (no body) and a short-lived credential: username + secret (+ id for the delete)
+curl -s -X POST -H "$H" https://api.edgegap.com/v3/container-registry
+curl -s -X POST -H "$H" -H 'Content-Type: application/json' -d '{"label":"tanks"}' \
+  https://api.edgegap.com/v3/container-registry/short-lived-credentials
+echo "<secret>" | docker login registry.edgegap.com --username "<username>" --password-stdin
+docker tag realtime-tanks:local registry.edgegap.com/<project>/realtime-tanks:<tag> && docker push registry.edgegap.com/<project>/realtime-tanks:<tag>
+curl -s -X DELETE -H "$H" https://api.edgegap.com/v3/container-registry/short-lived-credentials/<id>
+
+# app and version
+curl -s -X POST -H "$H" -H 'Content-Type: application/json' -d '{"name":"realtime-tanks","is_active":true,"image":"<base64 icon>"}' https://api.edgegap.com/v1/app
+curl -s -X POST -H "$H" -H 'Content-Type: application/json' https://api.edgegap.com/v1/app/realtime-tanks/version -d '{
+  "name":"<tag>","is_active":true,"docker_repository":"registry.edgegap.com","registry_profile":"Edgegap",
+  "docker_image":"<project>/realtime-tanks","docker_tag":"<tag>","req_cpu":256,"req_memory":512,"req_video":0,"max_duration":60,
+  "ports":[{"port":2567,"protocol":"WS","to_check":true,"tls_upgrade":true,"name":"gameport"}]}'
+
+# matchmaker: create from the committed config (remove its top-level "version"), start, read URL + token
+curl -s -X POST -H "$H" -H 'Content-Type: application/json' https://api.edgegap.com/v3/managed-services/matchmaking/instances \
+  -d '{"name":"realtime-tanks","tier":"free","location":null,"service_version":"3.3.3","config":{...matchmaker-config.json...}}'
+curl -s -X POST -H "$H" https://api.edgegap.com/v3/managed-services/matchmaking/instances/<id>/start
+curl -s -H "$H" https://api.edgegap.com/v3/managed-services/matchmaking/instances/<id>/access   # {"url": ..., "token": ...}
+```
+
+The dashboard works too: the Container Registry page has the registry login, and **Matchmaker → Create Matchmaker** takes `matchmaker-config.json`.
 
 Test the image locally first. `ARBITRIUM_REQUEST_ID` makes it act as on Edgegap; with no delete URL set, self-stop logs that and exits:
 
 ```bash
-docker run --rm -p 2567:2567 -e ARBITRIUM_REQUEST_ID=local -e EMPTY_TIMEOUT_S=10 realtime-tanks:v1
+docker run --rm -p 2567:2567 -e ARBITRIUM_REQUEST_ID=local -e EMPTY_TIMEOUT_S=10 realtime-tanks:local
 ```
 
-## 2. Create the application and version
-
-In the dashboard, create an application named `realtime-tanks` and a version `v1`:
-
-| Setting | Value |
-|---|---|
-| Image | `registry.edgegap.com/<project>/realtime-tanks`, tag `v1` |
-| Registry credentials | the username and token from the Container Registry page |
-| vCPU / memory | 0.25 vCPU / 512 MB is plenty |
-| Port | `2567`, protocol **WS**, name **`gameport`**, **TLS Upgrade on** |
-| Max duration | 60 min for testing |
-| Env vars (optional) | `MATCH_ROUNDS`, `EMPTY_TIMEOUT_S`, `FIRST_JOIN_TIMEOUT_S` |
-
-**TLS Upgrade** is what lets the clients, browser builds included, use `wss://<id>.pr.edgegap.net:<port>`. Edgegap terminates TLS and forwards plain HTTP and WebSocket to port 2567. The Colyseus matchmaking HTTP request and the room WebSocket both go through that one port.
+**TLS Upgrade** is what lets the clients, browser builds included, use `wss://<id>.pr.edgegap.net:<port>`. Edgegap terminates TLS and forwards plain HTTP and WebSocket to port 2567. The Colyseus matchmaking HTTP request and the room WebSocket both go through that one port. Optional env vars on the version: `MATCH_ROUNDS`, `EMPTY_TIMEOUT_S`, `FIRST_JOIN_TIMEOUT_S`.
 
 ## 3a. Direct mode
 
@@ -68,7 +92,7 @@ Start a server near you. The API token stays on your machine:
 
 ```bash
 cd server
-EDGEGAP_API_TOKEN=<token> npm run edgegap:deploy -- realtime-tanks v1
+EDGEGAP_API_TOKEN="token <your API token>" npm run edgegap:deploy -- realtime-tanks <version tag>
 ```
 
 It prints `wss://<request_id>.pr.edgegap.net:<port>` and how to pass it to each client:
@@ -88,8 +112,8 @@ In a real game, your backend calls the same Deploy API (`POST /v2/deployments`) 
 
 ## 3b. Edgegap Matchmaker
 
-1. In the dashboard, open **Matchmaker → Create Matchmaker**, upload [`matchmaker-config.json`](matchmaker-config.json) and click **Create and Start**. It has one profile, `casual`: 2 to 8 players per match. Because `min_team_size` (2) is lower than `max_team_size` (8), it also makes partial matches with whoever is waiting (at least 2), with no expansion stage. Tickets expire after 30 s; keep that period short instead of adding expansions, which cost the matchmaker a lot of performance and are not needed for partial matches.
-2. When it shows **Online**, copy its **API URL** and **Auth Token**. The Auth Token is meant to ship in game clients: it can only create and read matchmaking tickets. It is not your Edgegap API token.
+1. The setup script above already created and started the matchmaker from [`matchmaker-config.json`](matchmaker-config.json). It has one profile, `casual`: 2 to 8 players per match. Because `min_team_size` (2) is lower than `max_team_size` (8), it also makes partial matches with whoever is waiting (at least 2), with no expansion stage. Tickets expire after 30 s; keep that period short instead of adding expansions, which cost the matchmaker a lot of performance and are not needed for partial matches.
+2. The script printed the matchmaker's **URL** and **token**. The token is meant to ship in game clients: it can only create and read matchmaking tickets. It is not your Edgegap API token. To read them again: `GET /v3/managed-services/matchmaking/instances/<id>/access`.
 3. Browser builds call the matchmaker from the page, so each origin that serves the game must be listed in `allowed_cors_origins`. The config allows `http://localhost:5173` (Vite), `:8060` (Godot web) and `:8080`. Add your real domains before going live.
 4. Start the clients with the matchmaker settings:
 
@@ -109,10 +133,10 @@ The matchmaker code is small and has no dependencies, so it ports easily to the 
 
 ## What was tested
 
-Run end to end on Edgegap on 2026-10-20 with Colyseus 0.17, matchmaker 3.3.2, Godot 4.5.2 (Colyseus Godot SDK 0.17.12) and Unity 6000.3, and again on 2026-11-27 with the Three.js client and headless Node clients:
+Run end to end on Edgegap on 2026-10-20 with Colyseus 0.17, Godot 4.5.2 (Colyseus Godot SDK 0.17.12) and Unity 6000.3, on 2026-11-27 with the Three.js client, and on 2026-12-17 with the API setup script (matchmaker 3.3.3) and headless Node players (`web-threejs/scripts/e2e.mjs`):
 
 - Direct: Node Colyseus clients and the Godot desktop client joined a deployment over `wss://`; the server stopped itself after everyone left.
-- Matchmaker: Three.js in the browser + Godot desktop were matched onto one server, then Three.js + a Unity Windows build, then Three.js + a Node client; the server received both ticket IDs and stopped itself once empty.
+- Matchmaker: Three.js in the browser + Godot desktop were matched onto one server, then Three.js + a Unity Windows build, then Three.js + a Node client, then two Node players created through the setup script; the server received both ticket IDs and stopped itself once empty.
 
 ## Going further
 

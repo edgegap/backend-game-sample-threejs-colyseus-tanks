@@ -24,7 +24,7 @@ The `server/` directory contains the shared game server powered by Colyseus 0.17
 
 ## Hosting on Edgegap
 
-This fork adds [Edgegap](https://edgegap.com/) hosting: one server per match, placed near its players, which stops itself when the match is over. Players reach it directly (every client has a `server` setting for a deployment's URL) or through the Edgegap Matchmaker (built into the Three.js, Unity and Godot clients). The Three.js, Godot and Unity clients have been run end to end on Edgegap. Setup and the matchmaker walkthrough are in [`edgegap/README.md`](edgegap/README.md).
+This fork adds [Edgegap](https://edgegap.com/) hosting: one server per match, placed near its players, which stops itself when the match is over. Players reach it directly (every client has a `server` setting for a deployment's URL) or through the Edgegap Matchmaker (built into the Three.js, Unity and Godot clients). The Three.js, Godot and Unity clients have been run end to end on Edgegap. One script sets up the registry, app version and matchmaker through the Edgegap API (`scripts/edgegap-setup.mjs`). Setup and the matchmaker walkthrough are in [`edgegap/README.md`](edgegap/README.md).
 
 ## Getting Started
 
